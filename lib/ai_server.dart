@@ -58,6 +58,8 @@ class AiTripDraft {
   final String? description;
   final DateTime? startDate;
   final DateTime? endDate;
+  final String? startEventId;
+  final String? endEventId;
   final List<AiTripPlace> places;
 
   const AiTripDraft({
@@ -66,7 +68,28 @@ class AiTripDraft {
     required this.description,
     required this.startDate,
     required this.endDate,
+    required this.startEventId,
+    required this.endEventId,
     required this.places,
+  });
+}
+
+/// 长期地点（行程可选作起/终点）。
+class AiEventBrief {
+  final String id;
+  final String name;
+  final String? desc;
+  final LatLng latLng;
+  final DateTime? time;
+  final TimePrecision? precision;
+
+  const AiEventBrief({
+    required this.id,
+    required this.name,
+    required this.desc,
+    required this.latLng,
+    required this.time,
+    required this.precision,
   });
 }
 
@@ -95,6 +118,7 @@ class AiCreatedTrip {
 }
 
 typedef AiPeopleLoader = Future<List<AiPersonBrief>> Function();
+typedef AiEventsLoader = Future<List<AiEventBrief>> Function(String personId);
 typedef AiPlaceSearcher = Future<List<GeoResult>> Function(String query);
 typedef AiMapPreviewer = Future<Uint8List> Function(MapPreviewSpec spec);
 typedef AiTripCreator = Future<AiCreatedTrip> Function(AiTripDraft draft);
@@ -226,6 +250,8 @@ AiTripDraft parseAiTripDraft(Object? raw) {
   final description = _optionalText(tripRaw['description'], 'trip.description');
   final providedStart = _parseOptionalFullDate(tripRaw['startDate'], 'trip.startDate');
   final providedEnd = _parseOptionalFullDate(tripRaw['endDate'], 'trip.endDate');
+  final startEventId = _optionalText(tripRaw['startEventId'], 'trip.startEventId');
+  final endEventId = _optionalText(tripRaw['endEventId'], 'trip.endEventId');
 
   final placesRaw = raw['places'];
   if (placesRaw is! List) throw const AiApiException(400, 'places 必须是数组');
@@ -276,8 +302,27 @@ AiTripDraft parseAiTripDraft(Object? raw) {
     description: description,
     startDate: startDate,
     endDate: endDate,
+    startEventId: startEventId,
+    endEventId: endEventId,
     places: places,
   );
+}
+
+/// 该人物全部长期地点（life.gpx + 各行程内 isEvent），按 id 去重；与手动行程选择器一致。
+List<Waypoint> aiLongTermEvents(PersonData data) {
+  final seen = <String>{};
+  final out = <Waypoint>[];
+  void addAll(Iterable<Waypoint> waypoints) {
+    for (final w in waypoints) {
+      if (w.isEvent && seen.add(w.id)) out.add(w);
+    }
+  }
+
+  addAll(data.life.waypoints);
+  for (final trip in data.trips) {
+    addAll(trip.gpx.waypoints);
+  }
+  return out;
 }
 
 /// 校验地图预览参数（GET 查询参数与 POST JSON 数字通用）。
@@ -302,6 +347,7 @@ double _round7(double v) => (v * 1e7).roundToDouble() / 1e7;
 class AiApiServer {
   final int requestedPort;
   final AiPeopleLoader listPeople;
+  final AiEventsLoader listEvents;
   final AiPlaceSearcher searchPlaces;
   final AiMapPreviewer renderMap;
   final AiTripCreator createTrip;
@@ -310,6 +356,7 @@ class AiApiServer {
   AiApiServer({
     required this.requestedPort,
     required this.listPeople,
+    required this.listEvents,
     required this.searchPlaces,
     required this.renderMap,
     required this.createTrip,
@@ -366,6 +413,35 @@ class AiApiServer {
             ],
           });
           return;
+        case 'events':
+          _requireMethod(req, 'GET');
+          final personId = (req.uri.queryParameters['personId'] ?? '').trim();
+          if (personId.isEmpty) throw const AiApiException(400, 'personId 不能为空');
+          List<AiEventBrief> events;
+          try {
+            events = await listEvents(personId);
+          } on AiApiException {
+            rethrow;
+          } catch (e) {
+            throw AiApiException(500, '读取长期地点失败：$e');
+          }
+          _json(res, 200, {
+            'events': [
+              for (final event in events)
+                {
+                  'id': event.id,
+                  'name': event.name,
+                  'desc': event.desc,
+                  'lat': event.latLng.latitude,
+                  'lon': event.latLng.longitude,
+                  'time': event.time == null || event.precision == null
+                      ? null
+                      : formatAiTime(event.time!, event.precision!),
+                  'precision': event.precision?.wire,
+                },
+            ],
+          });
+          return;
         case 'search':
           _requireMethod(req, 'GET');
           final q = (req.uri.queryParameters['q'] ?? '').trim();
@@ -417,6 +493,8 @@ class AiApiServer {
             'ok': true,
             'tripId': created.tripId,
             'tripName': created.tripName,
+            'startEventId': draft.startEventId,
+            'endEventId': draft.endEventId,
             'places': [
               for (final place in created.places)
                 {
@@ -552,6 +630,7 @@ class AiServerNotifier extends Notifier<AiServerState> {
       final server = AiApiServer(
         requestedPort: port,
         listPeople: _loadPeople,
+        listEvents: _loadEvents,
         searchPlaces: searchAddress,
         renderMap: _renderMapPreview,
         createTrip: _createTrip,
@@ -584,6 +663,31 @@ class AiServerNotifier extends Notifier<AiServerState> {
     return [for (final person in people) AiPersonBrief(id: person.id, name: person.name)];
   }
 
+  Future<PersonData> _loadPersonData(String personId) async {
+    final root = await ref.read(dataRootProvider.future);
+    final app = AppRepository(Directory(p.join(root.path, 'people')));
+    final people = await app.listPeople();
+    if (!people.any((person) => person.id == personId)) {
+      throw AiApiException(404, '人物不存在：$personId');
+    }
+    return ref.read(personDataProvider(personId).future);
+  }
+
+  Future<List<AiEventBrief>> _loadEvents(String personId) async {
+    final data = await _loadPersonData(personId);
+    return [
+      for (final event in aiLongTermEvents(data))
+        AiEventBrief(
+          id: event.id,
+          name: event.name,
+          desc: event.desc,
+          latLng: event.latLng,
+          time: event.time,
+          precision: event.timePrecision,
+        ),
+    ];
+  }
+
   Future<Uint8List> _renderMapPreview(MapPreviewSpec spec) async {
     final template = await ref.read(tileUrlProvider.future);
     final overwrite = await ref.read(tileCacheOverwriteProvider.future);
@@ -606,14 +710,15 @@ class AiServerNotifier extends Notifier<AiServerState> {
 
   Future<AiCreatedTrip> _createTrip(AiTripDraft draft) {
     return _serialize(() async {
-      final root = await ref.read(dataRootProvider.future);
-      final app = AppRepository(Directory(p.join(root.path, 'people')));
-      final people = await app.listPeople();
-      if (!people.any((person) => person.id == draft.personId)) {
-        throw AiApiException(404, '人物不存在：${draft.personId}');
+      final data = await _loadPersonData(draft.personId);
+      final eventIds = {for (final event in aiLongTermEvents(data)) event.id};
+      if (draft.startEventId != null && !eventIds.contains(draft.startEventId)) {
+        throw AiApiException(400, 'trip.startEventId 不是该人物的长期地点：${draft.startEventId}');
+      }
+      if (draft.endEventId != null && !eventIds.contains(draft.endEventId)) {
+        throw AiApiException(400, 'trip.endEventId 不是该人物的长期地点：${draft.endEventId}');
       }
       final provider = personDataProvider(draft.personId);
-      await ref.read(provider.future);
       final notifier = ref.read(provider.notifier);
       final now = DateTime.now();
       final trip = Trip(
@@ -622,6 +727,8 @@ class AiServerNotifier extends Notifier<AiServerState> {
         description: draft.description,
         startDate: draft.startDate,
         endDate: draft.endDate,
+        startEventId: draft.startEventId,
+        endEventId: draft.endEventId,
         createdAt: now,
         updatedAt: now,
       );

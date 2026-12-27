@@ -1,12 +1,19 @@
+import 'dart:math';
+
 import 'package:latlong2/latlong.dart';
 
 /// 数据模型：人 / 行程 / 地点(事件) / 路径。
 /// 所有对象对应磁盘上的 JSON 或 GPX 文件（见 gpx_io.dart / storage.dart）。
 
+final Random _idRandom = Random.secure();
+int _idSeq = 0;
+
+/// 生成唯一 id：时间戳（同一时刻可能重复）后附加进程内递增序号与随机数。
 String newId() {
-  final r = DateTime.now().microsecondsSinceEpoch.toRadixString(16);
-  final s = DateTime.now().millisecondsSinceEpoch.toRadixString(16);
-  return '$r$s${(r.hashCode & 0xffff).toRadixString(16)}';
+  final ts = DateTime.now().microsecondsSinceEpoch.toRadixString(16);
+  final seq = (_idSeq++).toRadixString(36);
+  final rand = _idRandom.nextInt(0x7fffffff).toRadixString(16).padLeft(8, '0');
+  return '${ts}_${seq}_$rand';
 }
 /// 时间模糊精度。year 时 time 存当年 1月1日，month 存当月 1日，day 存精确日期。
 enum TimePrecision { year, month, day }

@@ -221,13 +221,14 @@ mergePerson(personId, remote):
 
 - 应用内本机 HTTP 服务只绑定 `127.0.0.1`，默认端口 8025（设置可改，跨启动保留开关/端口）；应用运行时可用，无认证，仅本机。
 - 外部 AI 只提交结构化草稿与坐标；搜索用项目当前设置的 Photon / Nominatim（`searchAddress`），地图预览用项目当前瓦片源与 `tiles` 磁盘缓存，不接入额外服务，不内置 LLM。
-- 只新建行程和行程内普通地点（`isEvent=false`）；不修改旧行程，不创建长期地点/GPS 路径/媒体，不接受内部 id 字段。全部坐标为 WGS-84。
+- 只新建行程和行程内普通地点（`isEvent=false`），可引用该人物已有长期地点作为行程起/终点；不修改旧行程，不创建长期地点/GPS 路径/媒体，不接受地点内部 id 字段。全部坐标为 WGS-84。
 
 ### 9.2 API
 
 ```
 GET  /api/ai/ping                         → {ok, name, version, api}
 GET  /api/ai/people                       → {people: [{id, name}]}
+GET  /api/ai/events?personId=             → {events: [{id, name, desc, lat, lon, time, precision}]}（该人物已有长期地点，供起/终点选择）
 GET  /api/ai/search?q=                    → {results: [{name, lat, lon}]}（仅大致范围，最多 5 条）
 GET  /api/ai/map?lat=&lon=&zoom=&size=    → image/png（默认 zoom 16、size 1024；zoom 3..19、size 256..1280）
 POST /api/ai/map/pick                     → {lat, lon}（预览图上的像素坐标换算为 WGS-84）
@@ -243,7 +244,8 @@ POST /api/ai/trips                        → 201 {ok, tripId, tripName, places}
 
 ### 9.4 创建行程
 
-- 请求：`{personId, trip: {name, description?, startDate?, endDate?}, places: [{name, lat, lon, time, desc?}]}`；`places` 1..200 项。
+- 请求：`{personId, trip: {name, description?, startDate?, endDate?, startEventId?, endEventId?}, places: [{name, lat, lon, time, desc?}]}`；`places` 1..200 项。
+- `trip.startEventId/endEventId` 可选，必须是该人物已有长期地点（`life.gpx` 与各行程内 `isEvent=true`，与手动行程选择器一致）；不存在或非长期地点 400，空串/null 视为未选；长期地点列表由 `GET /api/ai/events?personId=` 提供（按 id 去重）。
 - `time` 格式即精度：`YYYY` → 年（1 月 1 日）、`YYYY-MM` → 月（当月 1 日）、`YYYY-MM-DD` → 日；非法日期 400。`trip.startDate/endDate` 省略时由地点最早/最晚归一化时间推导，提供时必须 `startDate <= endDate`。
 - 保存走 `PersonDataNotifier.createTripWithPlaces(trip, places)`：复制当前 state → 加入新 `TripBundle`（`GpxFile(waypoints: places)`，`orderIds` 留空按时间排序）→ 一次 `_commit` 落盘 `trip.json`/`trip.gpx` 并更新 state；API 写请求串行，避免并发交错。`personId` 不存在返回 404。
 

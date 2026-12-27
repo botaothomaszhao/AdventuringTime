@@ -171,5 +171,43 @@ void main() {
       expect(t.day, 5);
       expect(t.hour, 0);
     });
+
+    test('newId 连续调用互不重复', () {
+      final ids = [for (var i = 0; i < 1000; i++) newId()];
+      expect(ids.toSet(), hasLength(1000));
+    });
+
+    test('解析同一文件中的重复 id 时自动分配唯一 id', () {
+      final g = GpxFile(
+        waypoints: [
+          for (var i = 0; i < 3; i++)
+            Waypoint(
+              id: 'dup',
+              name: 'p$i',
+              latLng: LatLng(30.0 + i, 120.0),
+              createdAt: DateTime.utc(2026, 1, 1),
+              updatedAt: DateTime.utc(2026, 1, 1),
+            ),
+        ],
+        paths: [
+          for (var i = 0; i < 2; i++)
+            PathData(
+              id: 'dup-path',
+              name: 'path$i',
+              points: [TrackPoint(LatLng(30.0 + i, 120.0))],
+              createdAt: DateTime.utc(2026, 1, 1),
+              updatedAt: DateTime.utc(2026, 1, 1),
+            ),
+        ],
+      );
+      final parsed = parseGpx(toGpx(g));
+      final waypointIds = parsed.waypoints.map((w) => w.id).toList();
+      final pathIds = parsed.paths.map((p) => p.id).toList();
+      expect(waypointIds.toSet(), hasLength(3));
+      expect(waypointIds.where((id) => id == 'dup'), hasLength(1));
+      expect(pathIds.toSet(), hasLength(2));
+      expect(pathIds.where((id) => id == 'dup-path'), hasLength(1));
+      expect(parsed.waypoints.map((w) => w.name).toList(), ['p0', 'p1', 'p2']);
+    });
   });
 }

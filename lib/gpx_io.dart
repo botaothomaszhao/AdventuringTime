@@ -44,8 +44,8 @@ String? _ext(XmlElement e, String local) {
   return null;
 }
 
-/// 从 wpt 元素解析通用 atrip 字段。
-Waypoint _parseWaypoint(XmlElement e) {
+/// 从 wpt 元素解析通用 atrip 字段。传入 [id] 时使用调用方分配的唯一 id。
+Waypoint _parseWaypoint(XmlElement e, {String? id}) {
   final lat = double.parse(e.getAttribute('lat')!);
   final lon = double.parse(e.getAttribute('lon')!);
   final time = _text(e, 'time');
@@ -58,7 +58,7 @@ Waypoint _parseWaypoint(XmlElement e) {
   final single = _ext(e, 'mediaId');
   final list = _ext(e, 'mediaIds');
   return Waypoint(
-    id: _ext(e, 'id') ?? newId(),
+    id: id ?? _ext(e, 'id') ?? newId(),
     name: _text(e, 'name') ?? '',
     desc: _text(e, 'desc'),
     latLng: LatLng(lat, lon),
@@ -75,7 +75,7 @@ Waypoint _parseWaypoint(XmlElement e) {
   );
 }
 
-PathData _parsePath(XmlElement e) {
+PathData _parsePath(XmlElement e, {String? id}) {
   final segs = <XmlElement>[];
   for (final seg in _children(e, 'trkseg')) {
     segs.addAll(_children(seg, 'trkpt'));
@@ -93,7 +93,7 @@ PathData _parsePath(XmlElement e) {
   final single = _ext(e, 'mediaId');
   final list = _ext(e, 'mediaIds');
   return PathData(
-    id: _ext(e, 'id') ?? newId(),
+    id: id ?? _ext(e, 'id') ?? newId(),
     name: _text(e, 'name') ?? '',
     desc: _text(e, 'desc'),
     mediaIds: list == null
@@ -148,12 +148,22 @@ GpxFile parseGpx(String content) {
   final paths = <PathData>[];
   Trip? meta;
   var orderIds = <String>[];
+  // 同一文件内地点/路径 id 必须唯一；旧版快速连续生成可能重复，读入时自动修复。
+  final usedIds = <String>{};
+  String uniqueId(String? raw) {
+    var value = (raw == null || raw.isEmpty) ? newId() : raw;
+    while (!usedIds.add(value)) {
+      value = newId();
+    }
+    return value;
+  }
+
   for (final e in root.childElements) {
     switch (e.name.local) {
       case 'wpt':
-        waypoints.add(_parseWaypoint(e));
+        waypoints.add(_parseWaypoint(e, id: uniqueId(_ext(e, 'id'))));
       case 'trk':
-        paths.add(_parsePath(e));
+        paths.add(_parsePath(e, id: uniqueId(_ext(e, 'id'))));
       case 'metadata':
         meta = _parseMetadataTrip(e);
       case 'extensions':

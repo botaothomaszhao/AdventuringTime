@@ -14,15 +14,16 @@
 
 1. 把用户描述整理成行程草稿：行程名、说明（可空）、起止日期（可空）和按时间顺序的地点；日期精度按用户原话使用年/月/日，不编造具体日。
 2. 用 `GET /api/ai/people` 选 `personId`；多个人物同名时让用户确认。
-3. 对每个地点：
+3. 如果用户提到从某个长期地点（如家、学校）出发或在某长期地点结束，用 `GET /api/ai/events?personId=...` 查该人物已有长期地点，按名称匹配把其 id 填入 `trip.startEventId` / `trip.endEventId`；重名、找不到或用户没提就留空，不要猜 id。
+4. 对每个地点：
    - 用 `GET /api/ai/search?q=...` 查**大致位置**。搜索结果可能只到城市、省或国家，不能直接当最终坐标。
    - 结果为空或只到城市时，可以凭自身的粗略地理知识给一个初始中心，但只用于请求地图预览。
    - 用 `GET /api/ai/map` 获取 PNG 预览图并读图；先看城区/景区，再放大、移动中心找目标标注。
    - 找到目标标注或地图符号后，把该位置在返回图片中的像素坐标交给 `POST /api/ai/map/pick`，得到 WGS-84 坐标。
    - 用得到的坐标作为新中心、更高 zoom 再请求一次地图预览，确认中心十字落在目标上；仍看不清可继续放大（最高 19）。不要凭空猜坐标。
    - 重名、图上没有标注、瓦片不可用或 AI 无法看图时，停下来向用户说明，请用户提供坐标或在应用里手动添加；用户明确给出的 WGS-84 坐标可直接提交。
-4. 提交前向用户核对名称、日期、地点和坐标（尤其是低置信度或重名的地点）；确认后调用 `POST /api/ai/trips`，返回行程 id 和写入地点清单。
-5. 接口只新建行程和行程内普通地点；不修改已有行程，不创建长期地点、GPS 路径或媒体，也不接收 id、`mediaIds`、`eventType` 等内部字段。
+5. 提交前向用户核对名称、日期、起终点长期地点、地点和坐标（尤其是低置信度或重名的地点）；确认后调用 `POST /api/ai/trips`，返回行程 id 和写入地点清单。
+6. 接口只新建行程和行程内普通地点，可引用该人物已有长期地点作为起/终点；不修改已有行程，不创建长期地点、GPS 路径或媒体，也不接收地点 id、`mediaIds`、`eventType` 等内部字段。
 
 ## 接口
 
@@ -37,6 +38,28 @@
 ```json
 {"people": [{"id": "p123", "name": "张三"}]}
 ```
+
+### GET /api/ai/events?personId=p123
+
+返回该人物可作为行程起终点的已有长期地点（`life.gpx` 与各行程内 `isEvent=true` 的地点，按 id 去重；与手动编辑行程的选择器一致）。`personId` 必填，不存在返回 404。
+
+```json
+{
+  "events": [
+    {
+      "id": "e-home",
+      "name": "家",
+      "desc": "出生地",
+      "lat": 30.25,
+      "lon": 120.15,
+      "time": "2000",
+      "precision": "year"
+    }
+  ]
+}
+```
+
+`desc` 可为 null；`time`/`precision` 无时间时为 null。
 
 ### GET /api/ai/search?q=西湖
 
@@ -94,7 +117,9 @@ curl -o preview.png "http://127.0.0.1:8025/api/ai/map?lat=30.242&lon=120.141&zoo
     "name": "杭州三日",
     "description": "五月假期",
     "startDate": "2026-05-01",
-    "endDate": "2026-05-03"
+    "endDate": "2026-05-03",
+    "startEventId": "e-home",
+    "endEventId": "e-school"
   },
   "places": [
     {"name": "断桥残雪", "lat": 30.2587, "lon": 120.1489, "time": "2026-05-01", "desc": "清晨人少"},
@@ -106,6 +131,7 @@ curl -o preview.png "http://127.0.0.1:8025/api/ai/map?lat=30.242&lon=120.141&zoo
 - `personId`：必填，必须已存在（否则 404）。
 - `trip.name`：必填非空；`trip.description` 可空。
 - `trip.startDate` / `trip.endDate`：可选，完整日期 `YYYY-MM-DD`；省略时由所有地点归一化后的最早/最晚时间推导；若提供需满足 `startDate <= endDate`。
+- `trip.startEventId` / `trip.endEventId`：可选，该人物已有长期地点的 id（来自 `/api/ai/events`）；不是长期地点或不存在返回 400，空串/null 视为未选。
 - `places`：非空数组，最多 200 项：
   - `name`：必填非空字符串。
   - `lat`：`[-90, 90]`；`lon`：`[-180, 180]`。
@@ -124,6 +150,8 @@ curl -o preview.png "http://127.0.0.1:8025/api/ai/map?lat=30.242&lon=120.141&zoo
   "ok": true,
   "tripId": "新行程id",
   "tripName": "杭州三日",
+  "startEventId": "e-home",
+  "endEventId": "e-school",
   "places": [
     {"id": "地点id", "name": "断桥残雪", "lat": 30.2587, "lon": 120.1489, "time": "2026-05-01", "precision": "day"}
   ]
@@ -133,6 +161,7 @@ curl -o preview.png "http://127.0.0.1:8025/api/ai/map?lat=30.242&lon=120.141&zoo
 ## 安全与限制
 
 - 仅绑定回环地址 `127.0.0.1`，没有认证；本机其他进程可调用，信任边界与本机存档文件相同。
+- 起终点长期地点只能引用该人物已有的长期地点，本接口不创建或修改长期地点；找不到匹配项时留空或让用户确认。
 - 地图标注覆盖取决于当前瓦片源（默认 OSM 德国镜像国内 POI 覆盖有限；卫星图通常无标注），无标注地点需用户提供坐标或手动添加。
 - 读图定点依赖调用方模型能看图；精度受图片分辨率、标注偏移影响，放大至 19 级确认可降低误差。
 - 不提供局域网访问、应用内聊天界面或安卓端接口。

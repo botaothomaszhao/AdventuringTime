@@ -87,6 +87,7 @@ $ws.Run($cmd, 0, $false)   # 0=隐藏窗口, false=不等待
 - **路径**：GPS 轨迹（trk，点带 time），仅由安卓实时记录产生，不可手绘
 - **行程内手动调序**：`GpxFile.orderIds`（路径/地点 id 混合，仅行程内）；空 = 按时间排序，覆盖全部项时按自定义顺序展示
 - **行程起终点**：Trip.startEventId/endEventId 引用长期地点
+- **id 唯一性**：`newId()` 由时间戳 + 进程内递增序号 + 随机数组成（同一时刻连续调用不重复）；`parseGpx` 读入时对同一文件内重复/缺失的地点与路径 id 自动分配唯一 id，兼容旧版批量创建产生的重复 id 存档
 - 数据根目录：`%USERPROFILE%\AdventuringTime\data\people\<personId>\`
 
 ## 关键业务流程
@@ -96,7 +97,7 @@ $ws.Run($cmd, 0, $false)   # 0=隐藏窗口, false=不等待
 - **轨迹线** `buildLifePath`：长期地点+行程按时间排序；行程内部路径/地点/起点长期地点按时间相连、**最后连回终点**；段带 `tripId` 供点击打开行程。改它必跑 `test/lifecycle_test.dart`
 - **添加地点**：地图落点 → 对话框（名称可异步反向地理编码、到达时间必填、长期地点或选所属行程）。从行程卡片"添加地点"进入时预选行程并预填时间（行程开始或最后地点/路径时间）
 - **切分轨迹**：GPS 轨迹（点数 ≥4）路径卡片「切分轨迹」→ 切分模式点轨迹附近吸附最近采样点（两侧各需 ≥2 点）→ 确认框预览前后两段名称/长度/速度 → 确认。前段留原轨迹（说明/照片/起终点引用不变，仅截点；默认时间名按新结束时间重生成），后段为新轨迹（名称按新起始时间用录制同款格式生成、沿用原说明、无照片），同行程；`splitTripPath` 一次落盘并维护 orderIds。核心纯函数 `splitGpsPath` / `defaultGpsTrackName` 在 lifecycle.dart
-- **本机 AI 录入行程**（`ai_server.dart` / `ai_map.dart`，详见 PLAN.md §9 与 `docs/AI-API.md`）：Windows 设置页开启后仅监听 `127.0.0.1`（默认 8025，跨启动保留，应用根 `main.dart` 自动恢复）；外部 AI 流程为搜索大致范围（当前 Photon/Nominatim）→ `GET /api/ai/map` 读图 → `POST /api/ai/map/pick` 像素换算 WGS-84 → 更高 zoom 确认 → `POST /api/ai/trips` 提交坐标。保存统一走 `PersonDataNotifier.createTripWithPlaces`（单次 `_commit`），写请求串行；只新建行程+普通地点，不直接改存档文件、不接新搜索/地图服务、不创建路径/长期地点/媒体。地图预览复用 `tile_cache.dart` 的模板展开与缓存加载，AI 找不到标注时问用户不猜坐标
+- **本机 AI 录入行程**（`ai_server.dart` / `ai_map.dart`，详见 PLAN.md §9 与 `docs/AI-API.md`）：Windows 设置页开启后仅监听 `127.0.0.1`（默认 8025，跨启动保留，应用根 `main.dart` 自动恢复）；外部 AI 流程为搜索大致范围（当前 Photon/Nominatim）→ `GET /api/ai/map` 读图 → `POST /api/ai/map/pick` 像素换算 WGS-84 → 更高 zoom 确认 → `POST /api/ai/trips` 提交坐标。保存统一走 `PersonDataNotifier.createTripWithPlaces`（单次 `_commit`），写请求串行；只新建行程+普通地点，可引用该人物已有长期地点作起/终点（`GET /api/ai/events` 列出，校验 `isEvent=true`），不直接改存档文件、不接新搜索/地图服务、不创建路径/长期地点/媒体。地图预览复用 `tile_cache.dart` 的模板展开与缓存加载，AI 找不到标注时问用户不猜坐标
 - **安卓定位记录**（Kotlin 前台服务 + 地图页浮层，详见 PLAN.md §7）：左上开始/停止、右上信息条（时长/里程/实时速度）、橙色实时轨迹层、蓝点、右下回位。核心不变量：无暂停、一整段，计时=当前-会话开始（大退/被杀也算）；服务仅"记录中"运行（前台 1s / 后台 5s），采样（>20m 或 >20s）与落盘在原生侧，被杀 `START_STICKY` 按 startMs 恢复；前台每次定位都推实时位置给蓝点。GPS 轨迹保存后展示平均/最高速度（口径见 `pathSpeedStats`，超 21s 间隔段不计）。Windows 上相关 UI 走 `Platform.isAndroid` 分支且不 watch `recordingProvider`
 
 ## 测试与验证
