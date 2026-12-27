@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../ai_server.dart';
 import '../geo_search.dart';
 import '../providers.dart';
 import '../storage.dart';
@@ -27,6 +28,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   late final TextEditingController _tileUrl;
   late final TextEditingController _portCtrl;
   late final TextEditingController _addrCtrl;
+  late final TextEditingController _aiPortCtrl;
   bool _saved = false;
   String? _service;
   SyncServer? _server;
@@ -51,6 +53,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _tileUrl = TextEditingController();
     _portCtrl = TextEditingController();
     _addrCtrl = TextEditingController();
+    _aiPortCtrl = TextEditingController();
     _loadPrefs();
   }
 
@@ -59,6 +62,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final port = prefs.getInt('syncPort') ?? 8024;
     _portCtrl.text = '$port';
     _addrCtrl.text = prefs.getString('syncAddress') ?? '';
+    _aiPortCtrl.text = '${prefs.getInt('aiApiPort') ?? 8025}';
     if (Platform.isWindows) {
       _ips = await _lanIps();
     }
@@ -155,6 +159,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _tileUrl.dispose();
     _portCtrl.dispose();
     _addrCtrl.dispose();
+    _aiPortCtrl.dispose();
     super.dispose();
   }
 
@@ -166,6 +171,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
     final root = ref.watch(dataRootProvider).maybeWhen(data: (d) => d.path, orElse: () => '');
     final currentService = _service ?? ref.watch(geocodeServiceProvider).maybeWhen(data: (s) => s, orElse: () => 'photon');
+    final aiState = ref.watch(aiServerProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
       body: ListView(
@@ -271,12 +277,60 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             selected: {currentService ?? 'photon'},
             onSelectionChanged: (s) async {
               await setGeocodeService(s.first);
+              ref.invalidate(geocodeServiceProvider);
               setState(() => _service = s.first);
               if (!mounted) return;
               ScaffoldMessenger.of(context)
                   .showSnackBar(const SnackBar(content: Text('搜索服务已切换')));
             },
           ),
+          if (Platform.isWindows) ...[
+            const Divider(height: 32),
+            const Text('本机 AI 接口', style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            Text('仅监听 127.0.0.1，供本机 AI 使用：AI 用现有搜索定位大致范围，读取应用渲染的地图预览确定具体地点，再提交坐标创建行程。不新增外部服务，接口说明见 docs/AI-API.md。',
+                style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Text(
+                  aiState.running
+                      ? '运行中（127.0.0.1:${aiState.port}）'
+                      : aiState.busy
+                          ? '正在启动…'
+                          : '未运行',
+                  style: const TextStyle(fontWeight: FontWeight.w500),
+                ),
+                const Spacer(),
+                Switch(
+                  value: aiState.running || aiState.busy,
+                  onChanged: aiState.busy
+                      ? null
+                      : (v) async {
+                          final port = int.tryParse(_aiPortCtrl.text.trim()) ?? 0;
+                          await ref.read(aiServerProvider.notifier).setEnabled(v, port: port);
+                        },
+                ),
+              ],
+            ),
+            if (aiState.error != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(aiState.error!, style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.error)),
+              ),
+            TextField(
+              controller: _aiPortCtrl,
+              enabled: !aiState.running && !aiState.busy,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                labelText: '本机 AI 接口端口（默认 8025，运行中不可改）',
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text('接口地址：http://127.0.0.1:${aiState.running ? aiState.port : _aiPortCtrl.text.trim()}',
+                style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+          ],
           const Divider(height: 32),
           const Text('局域网同步', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),

@@ -60,6 +60,8 @@ $ws.Run($cmd, 0, $false)   # 0=隐藏窗口, false=不等待
 | `storage.dart` | 磁盘读写：people/life/trips/media/backups；写前自动备份（内容无变化时跳过，手动备份 force 始终生成） |
 | `sync.dart` | 同步单元/清单构建/打包落盘/合并逻辑（`mergePerson`）；`SyncRemote` 抽象（HTTP 或本地目录） |
 | `sync_server.dart` | Windows 端内置 HTTP 同步服务器（默认端口 8024，只做文件读写） |
+| `ai_server.dart` | Windows 本机 AI 行程录入接口（127.0.0.1，默认端口 8025）：HTTP 路由/校验、草稿解析、应用级服务控制器 `aiServerProvider`、瓦片预览与保存回调 |
+| `ai_map.dart` | 地图预览投影纯函数（经纬度↔像素、瓦片范围）、用 `dart:ui` 拼接瓦片并叠加中心十字/经纬网/署名 |
 | `transfer.dart` | 人物整包 `.atrip` 导入导出、备份导出、Android 写入下载目录 |
 | `version.dart` | `appVersion`（设置页「关于」显示） |
 | `providers.dart` | Riverpod：personDataProvider（单人全量数据 PersonData）、写操作统一在此（先落盘再更新 state）；含 `reorderTripItem` 行程内按天调序 |
@@ -74,7 +76,8 @@ $ws.Run($cmd, 0, $false)   # 0=隐藏窗口, false=不等待
 | `views/trip_detail_page.dart` | 行程详情（说明内联编辑、按日期分组、组内手动调序 orderIds；统计含记录里程+推算里程） |
 | `views/person_shell.dart` | 主壳（Tab 地图/时间线/统计） |
 | `views/map_actions.dart` | 跨页地图动作通道（`mapPageActionProvider`：定位坐标、打开图层面板、在地图上选中地点/路径/行程） |
-| `views/stats_page.dart` / `settings_page.dart` / `widgets.dart` | 统计 / 设置（瓦片源即时生效、清除瓦片缓存、瓦片缓存自动更新开关、经纬度网格开关、数据目录）/ 公共组件（`pickImageBytes` 分平台） |
+| `views/stats_page.dart` / `settings_page.dart` / `widgets.dart` | 统计 / 设置（瓦片源即时生效、清除瓦片缓存、瓦片缓存自动更新开关、经纬度网格开关、本机 AI 接口开关/端口、数据目录）/ 公共组件（`pickImageBytes` 分平台） |
+| `docs/AI-API.md` | 本机 AI 接口契约与 AI 操作流程说明 |
 | `driver_main.dart` | MCP 测试入口（见下） |
 
 ## 数据模型要点
@@ -93,11 +96,12 @@ $ws.Run($cmd, 0, $false)   # 0=隐藏窗口, false=不等待
 - **轨迹线** `buildLifePath`：长期地点+行程按时间排序；行程内部路径/地点/起点长期地点按时间相连、**最后连回终点**；段带 `tripId` 供点击打开行程。改它必跑 `test/lifecycle_test.dart`
 - **添加地点**：地图落点 → 对话框（名称可异步反向地理编码、到达时间必填、长期地点或选所属行程）。从行程卡片"添加地点"进入时预选行程并预填时间（行程开始或最后地点/路径时间）
 - **切分轨迹**：GPS 轨迹（点数 ≥4）路径卡片「切分轨迹」→ 切分模式点轨迹附近吸附最近采样点（两侧各需 ≥2 点）→ 确认框预览前后两段名称/长度/速度 → 确认。前段留原轨迹（说明/照片/起终点引用不变，仅截点；默认时间名按新结束时间重生成），后段为新轨迹（名称按新起始时间用录制同款格式生成、沿用原说明、无照片），同行程；`splitTripPath` 一次落盘并维护 orderIds。核心纯函数 `splitGpsPath` / `defaultGpsTrackName` 在 lifecycle.dart
+- **本机 AI 录入行程**（`ai_server.dart` / `ai_map.dart`，详见 PLAN.md §9 与 `docs/AI-API.md`）：Windows 设置页开启后仅监听 `127.0.0.1`（默认 8025，跨启动保留，应用根 `main.dart` 自动恢复）；外部 AI 流程为搜索大致范围（当前 Photon/Nominatim）→ `GET /api/ai/map` 读图 → `POST /api/ai/map/pick` 像素换算 WGS-84 → 更高 zoom 确认 → `POST /api/ai/trips` 提交坐标。保存统一走 `PersonDataNotifier.createTripWithPlaces`（单次 `_commit`），写请求串行；只新建行程+普通地点，不直接改存档文件、不接新搜索/地图服务、不创建路径/长期地点/媒体。地图预览复用 `tile_cache.dart` 的模板展开与缓存加载，AI 找不到标注时问用户不猜坐标
 - **安卓定位记录**（Kotlin 前台服务 + 地图页浮层，详见 PLAN.md §7）：左上开始/停止、右上信息条（时长/里程/实时速度）、橙色实时轨迹层、蓝点、右下回位。核心不变量：无暂停、一整段，计时=当前-会话开始（大退/被杀也算）；服务仅"记录中"运行（前台 1s / 后台 5s），采样（>20m 或 >20s）与落盘在原生侧，被杀 `START_STICKY` 按 startMs 恢复；前台每次定位都推实时位置给蓝点。GPS 轨迹保存后展示平均/最高速度（口径见 `pathSpeedStats`，超 21s 间隔段不计）。Windows 上相关 UI 走 `Platform.isAndroid` 分支且不 watch `recordingProvider`
 
 ## 测试与验证
 
-- 单元/组件测试：`test/`（gpx_io/lifecycle/storage/sync/widget）；**提交前测试全绿（由 devtool 的 test 步骤执行）**
+- 单元/组件测试：`test/`（gpx_io/lifecycle/storage/sync/widget/ai_map/ai_api）；**提交前测试全绿（由 devtool 的 test 步骤执行）**
 - **MCP 驱动测试**：`flutter run -d windows -t lib/driver_main.dart` 提供自定义 handler（addWaypoint/addPath/getData/focusMap/reverse/uiState 等），配合 `dart_dtd connect` + `dart_flutter_driver_command`。**Windows 上 driver tap 地图/按钮不可靠**，多用于对话框流程与数据验证
 - **Windows 窗口验证**：driver 无法 hover/拖拽；确认渲染/点击效果用 Win32 模拟真实鼠标点击（SetCursorPos+mouse_event，注意后台窗口首次点击只激活），或截屏后用 describe-image 查看
 - 开发功能时的窗口验证仅在用户明确要求自行测试时进行，否则只写代码，编译好让用户测试

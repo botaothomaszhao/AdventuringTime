@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -7,6 +8,65 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
+
+/// 展开瓦片模板 URL，规则与 flutter_map 的 TileLayer 保持一致。
+String expandTileUrl(String template, int z, int x, int y, {List<String> subdomains = const []}) {
+  var url = template
+      .replaceAll('{z}', z.toString())
+      .replaceAll('{x}', x.toString())
+      .replaceAll('{y}', y.toString());
+  if (subdomains.isNotEmpty && url.contains('{s}')) {
+    final s = subdomains[(x + y + z) % subdomains.length];
+    url = url.replaceAll('{s}', s);
+  }
+  if (url.contains('{r}')) url = url.replaceAll('{r}', '@2x');
+  return url;
+}
+
+/// 磁盘缓存文件路径：tiles/<z>/<x>/<y>.png。
+File cachedTileFile(Directory cacheDir, int z, int x, int y) =>
+    File(p.join(cacheDir.path, '$z', '$x', '$y.png'));
+
+/// 瓦片来源标记文件路径：同目录 .src。
+File cachedTileSourceFile(Directory cacheDir, int z, int x, int y) =>
+    File(p.join(cacheDir.path, '$z', '$x', '$y.src'));
+
+bool _isOtherSource(String source, File sourceFile) {
+  if (!sourceFile.existsSync()) return true;
+  return sourceFile.readAsStringSync().trim() != source.trim();
+}
+
+/// 读取或下载单张瓦片字节，并按现有规则写磁盘缓存：
+/// 异源缓存仅在 overwriteMismatched 开启时重下覆盖，覆盖失败回退旧缓存。
+Future<Uint8List> loadCachedTileBytes({
+  required String url,
+  required String source,
+  required File cacheFile,
+  required File sourceFile,
+  bool overwriteMismatched = false,
+  Map<String, String> headers = const {},
+}) async {
+  final cached = cacheFile.existsSync();
+  final stale = cached && overwriteMismatched && _isOtherSource(source, sourceFile);
+  if (cached && !stale) {
+    return cacheFile.readAsBytes();
+  }
+  try {
+    final resp = await http.get(Uri.parse(url), headers: headers);
+    if (resp.statusCode != 200) {
+      throw Exception('tile http ${resp.statusCode}: $url');
+    }
+    final bytes = resp.bodyBytes;
+    await cacheFile.parent.create(recursive: true);
+    await cacheFile.writeAsBytes(bytes, flush: true);
+    await sourceFile.writeAsString(source, flush: true);
+    return bytes;
+  } catch (_) {
+    // 覆盖失败（如离线）时仍用旧缓存，保证已缓存区域可看。
+    if (!cached) rethrow;
+    return cacheFile.readAsBytes();
+  }
+}
 
 /// 通知地图重载瓦片（清除缓存后调用）。
 final StreamController<void> tileReset = StreamController<void>.broadcast();
@@ -37,30 +97,16 @@ class DiskCachedTileProvider extends TileProvider {
   @override
   bool get supportsCancelLoading => false;
 
-  File _fileFor(TileCoordinates c) => File(p.join(cacheDir.path, '${c.z}', '${c.x}', '${c.y}.png'));
+  File _fileFor(TileCoordinates c) => cachedTileFile(cacheDir, c.z, c.x, c.y);
 
   /// 记录瓦片下载时所用瓦片源（URL 模板）的标记文件。
-  File _sourceFileFor(TileCoordinates c) => File(p.join(cacheDir.path, '${c.z}', '${c.x}', '${c.y}.src'));
-
-  String _urlFor(TileCoordinates c, TileLayer options) {
-    var url = options.urlTemplate ?? '';
-    url = url
-        .replaceAll('{z}', c.z.toString())
-        .replaceAll('{x}', c.x.toString())
-        .replaceAll('{y}', c.y.toString());
-    final subdomains = options.subdomains;
-    if (subdomains.isNotEmpty && url.contains('{s}')) {
-      final s = subdomains[(c.x + c.y + c.z) % subdomains.length];
-      url = url.replaceAll('{s}', s);
-    }
-    if (url.contains('{r}')) url = url.replaceAll('{r}', '@2x');
-    return url;
-  }
+  File _sourceFileFor(TileCoordinates c) => cachedTileSourceFile(cacheDir, c.z, c.x, c.y);
 
   @override
   ImageProvider getImage(TileCoordinates coordinates, TileLayer options) {
     return _CachedTileImage(
-      url: _urlFor(coordinates, options),
+      url: expandTileUrl(options.urlTemplate ?? '', coordinates.z, coordinates.x, coordinates.y,
+          subdomains: options.subdomains),
       source: options.urlTemplate ?? '',
       cacheFile: _fileFor(coordinates),
       sourceFile: _sourceFileFor(coordinates),
@@ -95,35 +141,16 @@ class _CachedTileImage extends ImageProvider<_CachedTileImage> {
     return OneFrameImageStreamCompleter(_load(decode));
   }
 
-  /// 缓存瓦片是否来自其他源（无 `.src` 标记的旧缓存视为未知来源）。
-  Future<bool> _isOtherSource() async {
-    if (!await sourceFile.exists()) return true;
-    return (await sourceFile.readAsString()).trim() != source.trim();
-  }
-
   Future<ImageInfo> _load(ImageDecoderCallback decode) async {
-    final cached = await cacheFile.exists();
-    final stale = cached && overwriteMismatched && await _isOtherSource();
-    List<int> bytes;
-    if (cached && !stale) {
-      bytes = await cacheFile.readAsBytes();
-    } else {
-      try {
-        final resp = await http.get(Uri.parse(url), headers: headers);
-        if (resp.statusCode != 200) {
-          throw Exception('tile http ${resp.statusCode}: $url');
-        }
-        bytes = resp.bodyBytes;
-        await cacheFile.parent.create(recursive: true);
-        await cacheFile.writeAsBytes(bytes, flush: true);
-        await sourceFile.writeAsString(source, flush: true);
-      } catch (_) {
-        // 覆盖失败（如离线）时仍用旧缓存，保证已缓存区域可看。
-        if (!cached) rethrow;
-        bytes = await cacheFile.readAsBytes();
-      }
-    }
-    final buffer = await ui.ImmutableBuffer.fromUint8List(Uint8List.fromList(bytes));
+    final bytes = await loadCachedTileBytes(
+      url: url,
+      source: source,
+      cacheFile: cacheFile,
+      sourceFile: sourceFile,
+      overwriteMismatched: overwriteMismatched,
+      headers: headers,
+    );
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
     final codec = await decode(buffer);
     final frame = await codec.getNextFrame();
     return ImageInfo(image: frame.image);

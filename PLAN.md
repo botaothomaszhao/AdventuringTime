@@ -214,3 +214,41 @@ mergePerson(personId, remote):
 - **未实现的规划功能**：单行程导出/导入、单人全量 GPX、外部 GPX 导入、跨人起终点引用（选择器只列同人长期地点）
 - 人生轨迹线未做 Douglas-Peucker 抽稀（当前数据规模无需）
 - Android 厂商省电策略可能杀后台：前台服务 + 电池白名单请求
+
+## 9. 本机 AI 行程录入协议（Windows）
+
+### 9.1 形态
+
+- 应用内本机 HTTP 服务只绑定 `127.0.0.1`，默认端口 8025（设置可改，跨启动保留开关/端口）；应用运行时可用，无认证，仅本机。
+- 外部 AI 只提交结构化草稿与坐标；搜索用项目当前设置的 Photon / Nominatim（`searchAddress`），地图预览用项目当前瓦片源与 `tiles` 磁盘缓存，不接入额外服务，不内置 LLM。
+- 只新建行程和行程内普通地点（`isEvent=false`）；不修改旧行程，不创建长期地点/GPS 路径/媒体，不接受内部 id 字段。全部坐标为 WGS-84。
+
+### 9.2 API
+
+```
+GET  /api/ai/ping                         → {ok, name, version, api}
+GET  /api/ai/people                       → {people: [{id, name}]}
+GET  /api/ai/search?q=                    → {results: [{name, lat, lon}]}（仅大致范围，最多 5 条）
+GET  /api/ai/map?lat=&lon=&zoom=&size=    → image/png（默认 zoom 16、size 1024；zoom 3..19、size 256..1280）
+POST /api/ai/map/pick                     → {lat, lon}（预览图上的像素坐标换算为 WGS-84）
+POST /api/ai/trips                        → 201 {ok, tripId, tripName, places}
+```
+
+### 9.3 地图预览与像素换算
+
+- Web Mercator：`worldSize = 256 * 2^zoom`；预览图中心即传入 `lat/lon`，像素原点在图片左上角。
+- `pick` 与渲染共用 `lib/ai_map.dart` 的投影函数：`pixelToLatLng(center + (x - size/2, y - size/2))`，结果 7 位小数、经度归一化到 `[-180, 180)`；AI 用新坐标请求更高 zoom 预览确认中心十字落在目标上。
+- 瓦片复用 `tile_cache.dart` 的 `expandTileUrl` / `loadCachedTileBytes`（同 URL 模板、`.src` 来源标记、异源重下开关与旧缓存回退）；经度跨 ±180 按世界副本回绕，纬度按 Mercator 裁剪；任一所需瓦片失败返回 502，不出残缺图。
+- 预览叠加中心十字、淡经纬网（复用 `gridStepDeg/gridLabel` 步长格式）与瓦片源署名；渲染用 `dart:ui` 拼瓦片并编码 PNG，不落临时文件。
+
+### 9.4 创建行程
+
+- 请求：`{personId, trip: {name, description?, startDate?, endDate?}, places: [{name, lat, lon, time, desc?}]}`；`places` 1..200 项。
+- `time` 格式即精度：`YYYY` → 年（1 月 1 日）、`YYYY-MM` → 月（当月 1 日）、`YYYY-MM-DD` → 日；非法日期 400。`trip.startDate/endDate` 省略时由地点最早/最晚归一化时间推导，提供时必须 `startDate <= endDate`。
+- 保存走 `PersonDataNotifier.createTripWithPlaces(trip, places)`：复制当前 state → 加入新 `TripBundle`（`GpxFile(waypoints: places)`，`orderIds` 留空按时间排序）→ 一次 `_commit` 落盘 `trip.json`/`trip.gpx` 并更新 state；API 写请求串行，避免并发交错。`personId` 不存在返回 404。
+
+### 9.5 AI 操作约定
+
+- 搜索只用于找大致中心；可凭自身粗略地理知识给初始中心，但不能作为最终坐标。
+- 读地图预览找到标注/符号 → 返回像素位置给 `pick` → 放大确认；图上找不到、重名、瓦片失败或无法看图时问用户，不猜坐标。
+- 详细接口说明与操作流程见 `docs/AI-API.md`。

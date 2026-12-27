@@ -202,6 +202,13 @@ class PersonDataNotifier extends FamilyAsyncNotifier<PersonData, String> {
     await _commit(next);
   }
 
+  /// 新建行程并一次保存其全部地点（本机 AI 接口用，单次落盘并更新 state）。
+  Future<void> createTripWithPlaces(Trip meta, List<Waypoint> places) async {
+    final next = d.copy();
+    next.trips.add(TripBundle(meta: meta, gpx: GpxFile(waypoints: [...places])));
+    await _commit(next);
+  }
+
   Future<void> saveTripMeta(Trip meta) async {
     final next = d.copy();
     final idx = next.trips.indexWhere((t) => t.meta.id == meta.id);

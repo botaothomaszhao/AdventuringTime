@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'ai_server.dart';
 import 'views/event_detail_page.dart';
 import 'views/person_shell.dart';
 import 'views/settings_page.dart';
@@ -15,8 +17,22 @@ void main() {
 /// 主题种子色（品牌绿）。
 const _seed = Color(0xFF4A7C59);
 
-class AdventuringTimeApp extends StatelessWidget {
+class AdventuringTimeApp extends ConsumerStatefulWidget {
   const AdventuringTimeApp({super.key});
+
+  @override
+  ConsumerState<AdventuringTimeApp> createState() => _AdventuringTimeAppState();
+}
+
+class _AdventuringTimeAppState extends ConsumerState<AdventuringTimeApp> {
+  @override
+  void initState() {
+    super.initState();
+    if (Platform.isWindows) {
+      // 本机 AI 接口按设置自动恢复，失败只体现在设置页状态，不阻塞启动。
+      unawaited(ref.read(aiServerProvider.notifier).initFromPrefs());
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
